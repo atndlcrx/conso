@@ -22,27 +22,3 @@ jobs:
           CONSO_API_TOKEN: ${{ secrets.CONSO_API_TOKEN }}
           LINKY_PRM: ${{ secrets.LINKY_PRM }}
         run: python releve/diagnostic.py
-name: Essai données détaillées électricité
-
-# Lancement manuel uniquement. N'écrit que la structure des réponses de Conso API (aucune valeur).
-on:
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
-jobs:
-  essai:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Installer les bibliothèques
-        run: pip install "requests>=2.32,<3" "cryptography>=42,<48"
-      - name: Interroger Conso API
-        env:
-          CONSO_API_TOKEN: ${{ secrets.CONSO_API_TOKEN }}
-          LINKY_PRM: ${{ secrets.LINKY_PRM }}
-        run: python releve/diagnostic.py
