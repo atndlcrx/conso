@@ -281,6 +281,20 @@ def hphc_depuis_index(cal: dict, totaux: dict[str, float]) -> tuple[dict, dict, 
     return meilleur
 
 
+INDEX_PAUSES = (10, 30)  # secondes avant le 2e puis le 3e essai quand Enedis est indisponible (erreur 5xx)
+
+
+def _index_avec_essais(jeton: str, prm: str, debut: dt.date, fin: dt.date) -> dict:
+    for pause in (*INDEX_PAUSES, None):
+        try:
+            return _appel_conso_api(jeton, prm, debut, fin, "index_consommation")
+        except ErreurSource as err:
+            passagere = re.search(r"répondu 5\d\d|injoignable", str(err))
+            if pause is None or not passagere:
+                raise
+            time.sleep(pause)
+
+
 def releve_hphc(jeton: str, prm: str, nb_jours: int, totaux: dict[str, float]) -> dict:
     """Index HP/HC par tranches de 30 jours. Ne fait jamais échouer le relevé de l'électricité."""
     aujourd_hui = dt.date.today()
@@ -290,12 +304,19 @@ def releve_hphc(jeton: str, prm: str, nb_jours: int, totaux: dict[str, float]) -
     while morceau < fin:
         suivant = min(morceau + dt.timedelta(days=30), fin)
         try:
-            reponse = _appel_conso_api(jeton, prm, morceau, suivant, "index_consommation")
+            if suivant > aujourd_hui:
+                # Date de fin dans le futur : Enedis peut la refuser ; on se rabat alors sur aujourd'hui.
+                try:
+                    reponse = _appel_conso_api(jeton, prm, morceau, suivant, "index_consommation")
+                except ErreurSource:
+                    fin = suivant = aujourd_hui
+                    if morceau >= fin:
+                        break
+                    reponse = _index_avec_essais(jeton, prm, morceau, suivant)
+            else:
+                reponse = _index_avec_essais(jeton, prm, morceau, suivant)
         except ErreurSource as err:
-            if fin == aujourd_hui or suivant != fin or " 400 " not in f" {err} ":
-                raise
-            fin = aujourd_hui  # date de fin refusée (dans le futur ?) : on s'arrête à aujourd'hui
-            continue
+            raise ErreurSource(f"index du {morceau:%d/%m/%Y} au {suivant:%d/%m/%Y} : {err}")
         for ident, cal in lire_index(reponse).items():
             cible = calendriers.setdefault(ident, {"libelle": cal["libelle"], "classes": {}})
             for id_classe, serie in cal["classes"].items():
