@@ -145,6 +145,7 @@
   var JOURS = ["dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam."];
   var MOIS = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."];
   var donnees = null, periode = 30;
+  var finCommune = null; // dernier jour affiché, le même pour les trois graphiques (barres alignées)
 
   function $(id) { return document.getElementById(id); }
   function lire(cle, defaut) { try { var v = localStorage.getItem("conso." + cle); return v === null ? defaut : JSON.parse(v); } catch (e) { return defaut; } }
@@ -319,6 +320,8 @@
     var moyenne = connus.reduce(function (s, p) { return s + p.v; }, 0) / (connus.length || 1);
     for (i = 0; i < points.length; i++) {
       var p = points[i], x = G + i * largeur + ecartBarres / 2, w = Math.max(1, largeur - ecartBarres);
+      if (p.v === null && p.attente) // jour pas encore publié pour cette énergie : colonne grisée
+        svg.push('<rect x="' + x.toFixed(1) + '" y="' + Hh + '" width="' + w.toFixed(1) + '" height="' + (H - Hh - B) + '" rx="2" fill="var(--grille)" fill-opacity="0.7"/>');
       if (p.v !== null && p.v > 0) {
         var segs = segments(p), cumul = 0;
         for (k = 0; k < segs.length; k++) {
@@ -355,12 +358,12 @@
     return '<div class="graphe" data-energie="' + e.cle + '">' + svg.join("") + '<div class="info-bulle"></div></div>';
   }
 
-  function pointsJournaliers(src, dernier, n) {
-    var jours = src.jours || {}, res = [], debut = plus(dernier, -(n - 1)), j = debut, k = 0, hphc = aRepartition(src);
-    while (j <= dernier) {
+  function pointsJournaliers(src, dernier, n, finGraphe) {
+    var jours = src.jours || {}, res = [], fin = finGraphe || dernier, debut = plus(fin, -(n - 1)), j = debut, k = 0, hphc = aRepartition(src);
+    while (j <= fin) {
       var d = jourDe(j), etiquette = "", v = jours[j] === undefined ? null : jours[j];
-      if (n <= 31 ? (k % 5 === 0 || j === dernier) : d.getDate() === 1) etiquette = n <= 31 ? d.getDate() + " " + MOIS[d.getMonth()] : MOIS[d.getMonth()];
-      res.push({ cle: j, debut: j, fin: j, v: v, rep: hphc && v !== null ? repartir(src, j, j) : null, titre: dateCourte(j), etiquette: etiquette });
+      if (n <= 31 ? (k % 5 === 0 || j === fin) : d.getDate() === 1) etiquette = n <= 31 ? d.getDate() + " " + MOIS[d.getMonth()] : MOIS[d.getMonth()];
+      res.push({ cle: j, debut: j, fin: j, v: v, attente: j > dernier, rep: hphc && v !== null ? repartir(src, j, j) : null, titre: dateCourte(j), etiquette: etiquette });
       j = plus(j, 1); k++;
     }
     return res;
@@ -407,7 +410,7 @@
       tuile("Mois en cours (au " + jourDuMois + ")", mois.total, (moisPrec.n >= jourPrec - 1 && moisPrec.n ? ecart(mois.total, moisPrec.total) + " vs même période du mois dernier" : "mois dernier incomplet") + texteCout(euros(e, src, debutMois, dernier))) +
       tuile("Sur 12 mois", an.total, (an.n < 360 ? an.n + " jours connus" : "") + texteCout(euros(e, src, plus(dernier, -364), dernier))) +
       "</div>";
-    var points = periode === 365 ? pointsMensuels(src, dernier) : pointsJournaliers(src, dernier, periode);
+    var points = periode === 365 ? pointsMensuels(src, finCommune || dernier) : pointsJournaliers(src, dernier, periode, finCommune);
     var hphc = points.some(function (p) { return p.rep; });
     if (hphc) {
       // Répartition sur la période affichée, puis légende (les couleurs ne portent jamais seules l'information)
@@ -446,6 +449,11 @@
       " à " + maj.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) : "";
     if (maj && Date.now() - maj.getTime() > 36 * 3600 * 1000)
       bandeaux += '<div class="bandeau alerte">⚠ Pas de relevé depuis plus de 36 heures : le relevé automatique est peut-être arrêté. Vérifiez l\'onglet « Actions » du dépôt GitHub.</div>';
+    finCommune = null;
+    for (i = 0; i < ENERGIES.length; i++) {
+      var cles = Object.keys((((donnees.sources || {})[ENERGIES[i].cle]) || {}).jours || {}).sort();
+      if (cles.length && (!finCommune || cles[cles.length - 1] > finCommune)) finCommune = cles[cles.length - 1];
+    }
     for (i = 0; i < ENERGIES.length; i++) {
       var et = (donnees.etat || {})[ENERGIES[i].cle];
       if (et && et.statut === "erreur")
@@ -466,7 +474,7 @@
       function montrer(cible) {
         var p = section.points[e.cle][+cible.getAttribute("data-i")], src = (donnees.sources || {})[e.cle] || {};
         var u = p.v === null ? null : enUnite(e, p.v);
-        var texte = "<b>" + echapper(p.titre) + "</b><br>" + (u ? u.v + " " + u.u + texteCout(euros(e, src, p.debut, p.fin)) : "pas de donnée");
+        var texte = "<b>" + echapper(p.titre) + "</b><br>" + (u ? u.v + " " + u.u + texteCout(euros(e, src, p.debut, p.fin)) : p.attente ? "pas encore publié" : "pas de donnée");
         if (p.rep && p.v !== null) {
           var r = p.rep;
           if (r.hp + r.hc > 0) texte += "<br>HP " + nombre(r.hp, 1) + " kWh · HC " + nombre(r.hc, 1) + " kWh";
