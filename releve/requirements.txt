@@ -1,0 +1,5 @@
+# Bibliothèques du relevé quotidien (installées par GitHub Actions)
+requests>=2.32,<3
+cryptography>=42,<48
+aiohttp>=3.9,<4
+pygazpar==1.4.0
