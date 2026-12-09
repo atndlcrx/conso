@@ -1,0 +1,57 @@
+# Relevé quotidien des consommations : chaque matin, récupère l'électricité, le gaz et l'eau,
+# puis enregistre le fichier chiffré donnees.enc dans le dépôt.
+name: Relevé des consommations
+
+on:
+  schedule:
+    - cron: "17 7 * * *"   # 7 h 17 UTC = 8 h 17 en hiver, 9 h 17 en été (heure de Paris)
+  workflow_dispatch:        # bouton « Run workflow » pour lancer un relevé à la main
+
+permissions:
+  contents: write           # pour enregistrer donnees.enc
+
+concurrency:
+  group: releve
+  cancel-in-progress: false
+
+jobs:
+  releve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: releve/requirements.txt
+
+      - name: Installer les bibliothèques
+        run: pip install -r releve/requirements.txt
+
+      - name: Récupérer les consommations
+        id: releve
+        env:
+          MOT_DE_PASSE_DONNEES: ${{ secrets.MOT_DE_PASSE_DONNEES }}
+          CONSO_API_TOKEN: ${{ secrets.CONSO_API_TOKEN }}
+          LINKY_PRM: ${{ secrets.LINKY_PRM }}
+          GRDF_IDENTIFIANT: ${{ secrets.GRDF_IDENTIFIANT }}
+          GRDF_MOT_DE_PASSE: ${{ secrets.GRDF_MOT_DE_PASSE }}
+          GRDF_PCE: ${{ secrets.GRDF_PCE }}
+          ILEO_EMAIL: ${{ secrets.ILEO_EMAIL }}
+          ILEO_MOT_DE_PASSE: ${{ secrets.ILEO_MOT_DE_PASSE }}
+          ILEO_CONTRAT: ${{ secrets.ILEO_CONTRAT }}
+        run: python releve/releve.py
+
+      # Enregistre ce qui a été récupéré, même si une des sources a échoué.
+      - name: Enregistrer le fichier chiffré
+        if: always()
+        run: |
+          if [ ! -f donnees.enc ]; then echo "Aucun fichier à enregistrer."; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add donnees.enc
+          if git diff --cached --quiet; then echo "Pas de changement."; exit 0; fi
+          git commit -m "Relevé du $(date -u +%Y-%m-%d)"
+          git push
