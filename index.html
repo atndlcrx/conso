@@ -11,6 +11,7 @@
     --surface-0: #f3f4f6; --surface-1: #ffffff; --bord: #e2e5ea;
     --texte: #191919; --texte-2: #5f6470; --grille: #e9ebef;
     --serie-elec: #257de0; --serie-gaz: #f47230; --serie-eau: #00b894;
+    --serie-hp: #1757ac; --serie-hc: #6aabf1; --non-reparti: #b9bec7;
     --bon: #006c10; --mauvais: #b8322f; --alerte-fond: #fff4e5; --alerte-texte: #7a4300;
     --erreur-fond: #fdecec; --erreur-texte: #8f1f1f;
   }
@@ -20,6 +21,7 @@
       --surface-0: #111214; --surface-1: #191919; --bord: #2c2f35;
       --texte: #efefef; --texte-2: #a3a8b2; --grille: #2a2c31;
       --serie-elec: #338ced; --serie-gaz: #e76624; --serie-eau: #00a888;
+      --serie-hp: #519ced; --serie-hc: #1b64be; --non-reparti: #4a4e56;
       --bon: #3fc35a; --mauvais: #f07a7a; --alerte-fond: #3a2a10; --alerte-texte: #ffcf8a;
       --erreur-fond: #3a1717; --erreur-texte: #ffb3b3;
     }
@@ -29,6 +31,7 @@
     --surface-0: #111214; --surface-1: #191919; --bord: #2c2f35;
     --texte: #efefef; --texte-2: #a3a8b2; --grille: #2a2c31;
     --serie-elec: #338ced; --serie-gaz: #e76624; --serie-eau: #00a888;
+    --serie-hp: #519ced; --serie-hc: #1b64be; --non-reparti: #4a4e56;
     --bon: #3fc35a; --mauvais: #f07a7a; --alerte-fond: #3a2a10; --alerte-texte: #ffcf8a;
     --erreur-fond: #3a1717; --erreur-texte: #ffb3b3;
   }
@@ -72,6 +75,10 @@
   details.tableau table { border-collapse: collapse; margin-top: 6px; font-variant-numeric: tabular-nums; }
   details.tableau td, details.tableau th { padding: 3px 14px 3px 0; text-align: left; border-bottom: 1px solid var(--bord); }
   .vide { color: var(--texte-2); font-size: 14px; padding: 18px 0; }
+  .legende { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--texte-2); margin: 8px 0 0; }
+  .legende i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  .repartition { font-size: 14px; margin: 2px 0 0; }
+  .repartition b { font-variant-numeric: tabular-nums; }
   #verrou { max-width: 460px; margin: 12vh auto 0; background: var(--surface-1); border: 1px solid var(--bord); border-radius: 14px; padding: 22px; }
   #verrou p { color: var(--texte-2); font-size: 14px; }
   #verrou input[type=password] { width: 100%; box-sizing: border-box; margin: 6px 0 10px; }
@@ -115,6 +122,7 @@
     <div id="reglages">
       <div style="font-size:14px;margin-bottom:6px">Prix pour estimer le coût (enregistrés sur cet appareil, laisser vide pour ne pas afficher de coût) :</div>
       <label>Électricité <input type="number" step="0.0001" min="0" data-prix="electricite"> €/kWh</label>
+      <label>ou heures pleines <input type="number" step="0.0001" min="0" data-prix="electricite_hp"> et heures creuses <input type="number" step="0.0001" min="0" data-prix="electricite_hc"> €/kWh</label>
       <label>Gaz <input type="number" step="0.0001" min="0" data-prix="gaz"> €/kWh</label>
       <label>Eau <input type="number" step="0.01" min="0" data-prix="eau"> €/m³</label>
     </div>
@@ -233,16 +241,54 @@
     if (p === 0) return "<span>= stable</span>";
     return p > 0 ? '<span class="plus">▲ +' + p + " %</span>" : '<span class="moins">▼ ' + p + " %</span>";
   }
-  function cout(e, v) {
-    var prix = lire("prix." + e.cle, null);
-    if (!prix) return "";
-    var euros = e.cle === "eau" ? v / 1000 * prix : v * prix;
-    return " · ≈ " + nombre(euros, euros < 100 ? 2 : 0) + " €";
+  // ---------- Coûts (prix saisis sur cet appareil) ----------
+  function prixMoyenHphc(src, pHP, pHC) { // prix moyen d'après toute la répartition HP/HC connue
+    var kwh = 0, eur = 0, hp = src.hp || {}, hc = src.hc || {};
+    Object.keys(hp).forEach(function (j) { if (hc[j] !== undefined) { kwh += hp[j] + hc[j]; eur += hp[j] * pHP + hc[j] * pHC; } });
+    return kwh ? eur / kwh : null;
   }
+  function euros(e, src, debut, fin) { // coût estimé du jour « debut » au jour « fin » inclus, ou null sans prix
+    var jours = src.jours || {}, j = debut, t = 0, n = 0;
+    if (e.cle !== "electricite") {
+      var prix = lire("prix." + e.cle, null), s = somme(jours, debut, fin);
+      if (!prix || !s.n) return null;
+      return e.cle === "eau" ? s.total / 1000 * prix : s.total * prix;
+    }
+    var pBase = lire("prix.electricite", null), pHP = lire("prix.electricite_hp", null), pHC = lire("prix.electricite_hc", null);
+    var hp = src.hp || {}, hc = src.hc || {}, nonReparti = 0, moyen = null;
+    while (j <= fin) {
+      if (jours[j] !== undefined) {
+        n++;
+        if (pHP && pHC && hp[j] !== undefined && hc[j] !== undefined) t += hp[j] * pHP + hc[j] * pHC;
+        else if (pBase) t += jours[j] * pBase;
+        else nonReparti += jours[j];
+      }
+      j = plus(j, 1);
+    }
+    if (!n) return null;
+    if (nonReparti) { // jour pas encore réparti HP/HC et pas de prix unique : prix moyen constaté
+      if (!(pHP && pHC) || !(moyen = prixMoyenHphc(src, pHP, pHC))) return null;
+      t += nonReparti * moyen;
+    }
+    return t;
+  }
+  function texteCout(eur) { return eur === null ? "" : " · ≈ " + nombre(eur, eur < 100 ? 2 : 0) + " €"; }
   function somme(jours, debut, fin) { // [debut, fin] inclus
     var t = 0, n = 0, j = debut;
     while (j <= fin) { if (jours[j] !== undefined) { t += jours[j]; n++; } j = plus(j, 1); }
     return { total: t, n: n };
+  }
+  // Heures pleines / creuses : kWh HP, HC, et part pas encore répartie (jours sans index HP/HC), [debut, fin] inclus
+  function aRepartition(src) { return !!(src.hp && Object.keys(src.hp).length); }
+  function repartir(src, debut, fin) {
+    var jours = src.jours || {}, hp = src.hp || {}, hc = src.hc || {}, r = { hp: 0, hc: 0, reste: 0 }, j = debut;
+    while (j <= fin) {
+      if (jours[j] !== undefined) {
+        if (hp[j] !== undefined && hc[j] !== undefined) { r.hp += hp[j]; r.hc += hc[j]; } else r.reste += jours[j];
+      }
+      j = plus(j, 1);
+    }
+    return r;
   }
 
   // ---------- Graphique en barres (SVG) ----------
@@ -250,8 +296,14 @@
     // Largeur réelle disponible : le texte garde sa taille sur téléphone comme sur la TV.
     var L = Math.max(300, Math.round(($("energies").clientWidth || 1000) - 34)), H = L < 600 ? 200 : 240;
     var G = 40, D = 6, Hh = 24, B = 24; // marges : gauche, droite, haut, bas
-    var max = 0, i;
-    for (i = 0; i < points.length; i++) if (points[i].v !== null && points[i].v > max) max = points[i].v;
+    var max = 0, i, k;
+    // Segments du bas vers le haut : HC, HP puis la part pas encore répartie ; sinon une seule barre
+    function segments(p) {
+      if (!p.rep) return [[p.v, e.couleur]];
+      return [[p.rep.hc, "--serie-hc"], [p.rep.hp, "--serie-hp"], [p.rep.reste, "--non-reparti"]].filter(function (sg) { return sg[0] > 0; });
+    }
+    function hauteur(p) { return segments(p).reduce(function (t, sg) { return t + sg[0]; }, 0); }
+    for (i = 0; i < points.length; i++) if (points[i].v !== null) max = Math.max(max, points[i].v, hauteur(points[i]));
     if (max <= 0) return '<div class="vide">Pas encore de données sur cette période.</div>';
     // Graduations « rondes »
     var brut = max / 3, puissance = Math.pow(10, Math.floor(Math.log(brut) / Math.LN10)), pas = puissance;
@@ -268,11 +320,19 @@
     for (i = 0; i < points.length; i++) {
       var p = points[i], x = G + i * largeur + ecartBarres / 2, w = Math.max(1, largeur - ecartBarres);
       if (p.v !== null && p.v > 0) {
-        var yt = y(p.v), h = (H - B) - yt, r = Math.min(4, w / 2, h);
-        // Barre arrondie en haut seulement, posée sur l'axe
-        svg.push('<path d="M' + x.toFixed(1) + "," + (H - B) + " V" + (yt + r).toFixed(1) + " Q" + x.toFixed(1) + "," + yt.toFixed(1) + " " + (x + r).toFixed(1) + "," + yt.toFixed(1) +
-          " H" + (x + w - r).toFixed(1) + " Q" + (x + w).toFixed(1) + "," + yt.toFixed(1) + " " + (x + w).toFixed(1) + "," + (yt + r).toFixed(1) + " V" + (H - B) + ' Z" fill="var(' + e.couleur + ')"' +
-          (p.partiel ? ' fill-opacity="0.45"' : "") + "/>");
+        var segs = segments(p), cumul = 0;
+        for (k = 0; k < segs.length; k++) {
+          var yb = y(cumul), yt = y(cumul + segs[k][0]), dernierSeg = k === segs.length - 1;
+          cumul += segs[k][0];
+          if (k > 0) yb -= 1;          // 2 px de fond entre deux segments empilés
+          if (!dernierSeg) yt += 1;
+          if (yb - yt < 0.5) continue;
+          // Segment posé sur le précédent ; seul le haut de la barre est arrondi
+          var r = dernierSeg ? Math.min(4, w / 2, yb - yt) : 0;
+          svg.push('<path d="M' + x.toFixed(1) + "," + yb.toFixed(1) + " V" + (yt + r).toFixed(1) + " Q" + x.toFixed(1) + "," + yt.toFixed(1) + " " + (x + r).toFixed(1) + "," + yt.toFixed(1) +
+            " H" + (x + w - r).toFixed(1) + " Q" + (x + w).toFixed(1) + "," + yt.toFixed(1) + " " + (x + w).toFixed(1) + "," + (yt + r).toFixed(1) + " V" + yb.toFixed(1) + ' Z" fill="var(' + segs[k][1] + ')"' +
+            (p.partiel ? ' fill-opacity="0.45"' : "") + "/>");
+        }
       }
       // Zone de survol : toute la hauteur de la colonne
       svg.push('<rect class="cible" data-i="' + i + '" x="' + (G + i * largeur).toFixed(1) + '" y="' + Hh + '" width="' + largeur.toFixed(1) + '" height="' + (H - Hh - B + 4) + '" fill="transparent"/>');
@@ -295,23 +355,24 @@
     return '<div class="graphe" data-energie="' + e.cle + '">' + svg.join("") + '<div class="info-bulle"></div></div>';
   }
 
-  function pointsJournaliers(jours, dernier, n) {
-    var res = [], debut = plus(dernier, -(n - 1)), j = debut, k = 0;
+  function pointsJournaliers(src, dernier, n) {
+    var jours = src.jours || {}, res = [], debut = plus(dernier, -(n - 1)), j = debut, k = 0, hphc = aRepartition(src);
     while (j <= dernier) {
-      var d = jourDe(j), etiquette = "";
+      var d = jourDe(j), etiquette = "", v = jours[j] === undefined ? null : jours[j];
       if (n <= 31 ? (k % 5 === 0 || j === dernier) : d.getDate() === 1) etiquette = n <= 31 ? d.getDate() + " " + MOIS[d.getMonth()] : MOIS[d.getMonth()];
-      res.push({ cle: j, v: jours[j] === undefined ? null : jours[j], titre: dateCourte(j), etiquette: etiquette });
+      res.push({ cle: j, debut: j, fin: j, v: v, rep: hphc && v !== null ? repartir(src, j, j) : null, titre: dateCourte(j), etiquette: etiquette });
       j = plus(j, 1); k++;
     }
     return res;
   }
-  function pointsMensuels(jours, dernier) {
-    var res = [], d = jourDe(dernier), i;
+  function pointsMensuels(src, dernier) {
+    var jours = src.jours || {}, res = [], d = jourDe(dernier), i, hphc = aRepartition(src);
     for (i = 11; i >= 0; i--) {
       var m = new Date(d.getFullYear(), d.getMonth() - i, 1), fin = new Date(m.getFullYear(), m.getMonth() + 1, 0);
-      var s = somme(jours, iso(m), iso(fin) < dernier ? iso(fin) : dernier);
+      var borne = iso(fin) < dernier ? iso(fin) : dernier, s = somme(jours, iso(m), borne);
       var complet = s.n === fin.getDate();
-      res.push({ cle: iso(m), v: s.n ? s.total : null, n: s.n, partiel: s.n > 0 && !complet,
+      res.push({ cle: iso(m), debut: iso(m), fin: borne, v: s.n ? s.total : null, n: s.n, partiel: s.n > 0 && !complet,
+                 rep: hphc && s.n ? repartir(src, iso(m), borne) : null,
                  titre: MOIS[m.getMonth()] + " " + m.getFullYear() + (complet ? "" : " (" + s.n + " jours connus)"), etiquette: MOIS[m.getMonth()] });
     }
     return res;
@@ -341,20 +402,32 @@
         '<div class="compare">' + compare + "</div></div>";
     }
     var html = '<section class="energie">' + titre + '<div class="tuiles">' +
-      tuile("Dernier jour connu (" + dateCourte(dernier) + ")", v, moy.n ? ecart(v, moyenne) + " vs moyenne des 30 jours" + cout(e, v) : cout(e, v).replace(" · ", "")) +
-      tuile("7 derniers jours", s7.total, (p7.n >= 6 && s7.n >= 6 ? ecart(s7.total, p7.total) + " vs 7 jours d'avant" : s7.n + " jours connus") + cout(e, s7.total)) +
-      tuile("Mois en cours (au " + jourDuMois + ")", mois.total, (moisPrec.n >= jourPrec - 1 && moisPrec.n ? ecart(mois.total, moisPrec.total) + " vs même période du mois dernier" : "mois dernier incomplet") + cout(e, mois.total)) +
-      tuile("Sur 12 mois", an.total, (an.n < 360 ? an.n + " jours connus" : "") + cout(e, an.total)) +
+      tuile("Dernier jour connu (" + dateCourte(dernier) + ")", v, moy.n ? ecart(v, moyenne) + " vs moyenne des 30 jours" + texteCout(euros(e, src, dernier, dernier)) : texteCout(euros(e, src, dernier, dernier)).replace(" · ", "")) +
+      tuile("7 derniers jours", s7.total, (p7.n >= 6 && s7.n >= 6 ? ecart(s7.total, p7.total) + " vs 7 jours d'avant" : s7.n + " jours connus") + texteCout(euros(e, src, plus(dernier, -6), dernier))) +
+      tuile("Mois en cours (au " + jourDuMois + ")", mois.total, (moisPrec.n >= jourPrec - 1 && moisPrec.n ? ecart(mois.total, moisPrec.total) + " vs même période du mois dernier" : "mois dernier incomplet") + texteCout(euros(e, src, debutMois, dernier))) +
+      tuile("Sur 12 mois", an.total, (an.n < 360 ? an.n + " jours connus" : "") + texteCout(euros(e, src, plus(dernier, -364), dernier))) +
       "</div>";
-    var points = periode === 365 ? pointsMensuels(jours, dernier) : pointsJournaliers(jours, dernier, periode);
+    var points = periode === 365 ? pointsMensuels(src, dernier) : pointsJournaliers(src, dernier, periode);
+    var hphc = points.some(function (p) { return p.rep; });
+    if (hphc) {
+      // Répartition sur la période affichée, puis légende (les couleurs ne portent jamais seules l'information)
+      var t = points.reduce(function (a, p) { if (p.rep) { a.hp += p.rep.hp; a.hc += p.rep.hc; a.reste += p.rep.reste; } return a; }, { hp: 0, hc: 0, reste: 0 });
+      var reparti = t.hp + t.hc, pc = function (x) { return reparti ? Math.round(x / reparti * 100) : 0; };
+      html += '<div class="repartition">Sur la période affichée : heures pleines <b>' + nombre(t.hp, t.hp >= 100 ? 0 : 1) + " kWh</b> (" + pc(t.hp) +
+        " %) · heures creuses <b>" + nombre(t.hc, t.hc >= 100 ? 0 : 1) + " kWh</b> (" + pc(t.hc) + " %)" + "</div>";
+      html += '<div class="legende"><span><i style="background:var(--serie-hp)"></i>Heures pleines</span><span><i style="background:var(--serie-hc)"></i>Heures creuses</span>' +
+        (t.reste > 0 ? '<span><i style="background:var(--non-reparti)"></i>Pas encore réparti</span>' : "") + "</div>";
+    }
     html += barres(e, points);
     // Vue tableau (accessibilité)
     var lignes = points.slice().reverse().map(function (p) {
       var u = p.v === null ? { v: "—", u: "" } : enUnite(e, p.v);
-      return "<tr><td>" + echapper(p.titre) + "</td><td>" + u.v + " " + u.u + "</td></tr>";
+      var cases = "<tr><td>" + echapper(p.titre) + "</td><td>" + u.v + " " + u.u + "</td>";
+      if (hphc) cases += p.rep && p.rep.hp + p.rep.hc > 0 ? "<td>" + nombre(p.rep.hp, 1) + " kWh</td><td>" + nombre(p.rep.hc, 1) + " kWh</td>" : "<td>—</td><td>—</td>";
+      return cases + "</tr>";
     }).join("");
     html += '<details class="tableau"><summary>Tableau des valeurs</summary><table><tr><th>' + (periode === 365 ? "Mois" : "Jour") +
-      "</th><th>" + e.nom + "</th></tr>" + lignes + "</table></details></section>";
+      "</th><th>" + e.nom + "</th>" + (hphc ? "<th>Heures pleines</th><th>Heures creuses</th>" : "") + "</tr>" + lignes + "</table></details></section>";
     section.points[e.cle] = points;
     return html;
   }
@@ -391,13 +464,20 @@
       var e = ENERGIES.filter(function (x) { return x.cle === g.getAttribute("data-energie"); })[0];
       var bulle = g.querySelector(".info-bulle"), svg = g.querySelector("svg");
       function montrer(cible) {
-        var p = section.points[e.cle][+cible.getAttribute("data-i")];
+        var p = section.points[e.cle][+cible.getAttribute("data-i")], src = (donnees.sources || {})[e.cle] || {};
         var u = p.v === null ? null : enUnite(e, p.v);
-        bulle.innerHTML = "<b>" + echapper(p.titre) + "</b><br>" + (u ? u.v + " " + u.u + cout(e, p.v) : "pas de donnée");
-        var r = cible.getBoundingClientRect(), base = g.getBoundingClientRect();
-        bulle.style.left = Math.min(Math.max(r.left - base.left + r.width / 2, 70), base.width - 70) + "px";
-        bulle.style.top = (svg.getBoundingClientRect().top - base.top + 18) + "px";
+        var texte = "<b>" + echapper(p.titre) + "</b><br>" + (u ? u.v + " " + u.u + texteCout(euros(e, src, p.debut, p.fin)) : "pas de donnée");
+        if (p.rep && p.v !== null) {
+          var r = p.rep;
+          if (r.hp + r.hc > 0) texte += "<br>HP " + nombre(r.hp, 1) + " kWh · HC " + nombre(r.hc, 1) + " kWh";
+          if (r.reste > 0) texte += "<br>" + (r.hp + r.hc > 0 ? "dont " + nombre(r.reste, 1) + " kWh pas encore répartis" : "répartition HP/HC pas encore publiée");
+        }
+        bulle.innerHTML = texte;
         bulle.style.display = "block";
+        // Centrée sur la barre, mais toujours entière dans le cadre (on mesure sa largeur réelle)
+        var r = cible.getBoundingClientRect(), base = g.getBoundingClientRect(), demi = bulle.offsetWidth / 2 + 2;
+        bulle.style.left = Math.min(Math.max(r.left - base.left + r.width / 2, demi), base.width - demi) + "px";
+        bulle.style.top = (svg.getBoundingClientRect().top - base.top + 18) + "px";
       }
       Array.prototype.forEach.call(g.querySelectorAll(".cible"), function (c) {
         c.addEventListener("mouseenter", function () { montrer(c); });
