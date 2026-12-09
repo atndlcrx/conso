@@ -7,6 +7,9 @@ Chaque matin, GitHub récupère automatiquement les consommations de la veille e
 - **eau** (télérelève Iléo, via l'espace client mel-ileo.fr).
 
 La page `index.html` les affiche jour par jour, avec les comparaisons (veille, 7 jours, mois, 12 mois).
+Pour l'électricité, chaque barre est partagée entre **heures pleines et heures creuses**, d'après les index
+HP/HC qu'Enedis relève chaque jour (calendrier du fournisseur) ; le relevé vérifie que HP + HC retombe sur le
+total du jour. Les prix HP et HC saisis sur la page donnent le coût estimé.
 
 Le dépôt est public, mais **les consommations ne sont lisibles qu'avec ton mot de passe**. Elles sont enregistrées
 chiffrées dans `donnees.enc` (AES-256-GCM). Les identifiants Enedis, GRDF et Iléo sont rangés dans les « secrets »
@@ -107,7 +110,7 @@ coche « Se souvenir sur cet appareil » pour ne plus avoir à le taper (à évi
 
 ## Crédits
 
-- Électricité : [Conso API](https://github.com/bokub/conso-api) de bokub (service gratuit : une seule requête
+- Électricité : [Conso API](https://github.com/bokub/conso-api) de bokub (service gratuit : un seul passage
   par jour, entre 6 h et 10 h, comme recommandé).
 - Gaz : [pygazpar](https://github.com/ssenart/pygazpar) de Stéphane Senart (licence MIT).
 - Eau : client Iléo de [ha-ileo](https://github.com/guikbsx/ha-ileo) (licence MIT, fichiers repris sans
