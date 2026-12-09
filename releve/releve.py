@@ -242,13 +242,43 @@ def releve_gaz(nb_jours: int) -> dict:
 
 
 # ---------------------------------------------------------------- eau (Iléo)
-async def _lire_ileo(email: str, mot_de_passe: str, contrat: str | None, debut: dt.date, fin: dt.date):
+# Le portail Iléo est lent : on lui demande des tranches d'un mois plutôt que six mois d'un coup, et on
+# réessaie après une pause quand il répond « serveur indisponible » (erreur 5xx ou délai dépassé).
+# Un refus d'identification, lui, n'est jamais réessayé (pour ne pas risquer un blocage du compte).
+ILEO_TRANCHE_JOURS = 31
+ILEO_PAUSES = (20, 60)  # secondes d'attente avant le 2e puis le 3e essai
+
+
+async def _ileo_avec_essais(appel):
+    from ileo.models import IleoConnectionError
+
+    for pause in (*ILEO_PAUSES, None):
+        try:
+            return await appel()
+        except IleoConnectionError:
+            if pause is None:
+                raise
+            await asyncio.sleep(pause)
+
+
+async def _lire_ileo(email: str, mot_de_passe: str, contrat: str | None, debut: dt.date, fin: dt.date,
+                     etape: dict):
     import aiohttp
     from ileo.api import IleoClient
 
     async with aiohttp.ClientSession() as session:
         client = IleoClient(session, email, mot_de_passe, contract=contrat)
-        return await client.async_get_readings(debut, fin)
+        etape["nom"] = "à la connexion"
+        await _ileo_avec_essais(client.async_login)
+        lectures = []
+        tranche = debut
+        while tranche <= fin:
+            fin_tranche = min(tranche + dt.timedelta(days=ILEO_TRANCHE_JOURS - 1), fin)
+            etape["nom"] = f"pendant l'export du {tranche:%d/%m/%Y} au {fin_tranche:%d/%m/%Y}"
+            lectures += await _ileo_avec_essais(
+                lambda a=tranche, b=fin_tranche: client.async_get_readings(a, b))
+            tranche = fin_tranche + dt.timedelta(days=1)
+        return lectures
 
 
 def releve_eau(nb_jours: int) -> dict:
@@ -257,16 +287,19 @@ def releve_eau(nb_jours: int) -> dict:
 
     fin = dt.date.today()
     debut = fin - dt.timedelta(days=nb_jours)
+    etape = {"nom": ""}
     try:
-        lectures = asyncio.run(_lire_ileo(env("ILEO_EMAIL"), env("ILEO_MOT_DE_PASSE"), env("ILEO_CONTRAT"), debut, fin))
+        lectures = asyncio.run(_lire_ileo(env("ILEO_EMAIL"), env("ILEO_MOT_DE_PASSE"), env("ILEO_CONTRAT"),
+                                          debut, fin, etape))
     except IleoAuthError:
         raise ErreurSource("Iléo a refusé l'identification : vérifie ILEO_EMAIL et ILEO_MOT_DE_PASSE")
     except IleoContractError:
         raise ErreurSource("ce contrat n'est pas sur le compte Iléo : vérifie le secret ILEO_CONTRAT")
     except IleoConnectionError as err:
-        raise ErreurSource(f"portail Iléo injoignable : {masquer(err)}")
+        essais = len(ILEO_PAUSES) + 1
+        raise ErreurSource(f"portail Iléo injoignable {etape['nom']}, {essais} essais : {masquer(err)}")
     except IleoError as err:
-        raise ErreurSource(f"réponse inattendue du portail Iléo : {masquer(err)}")
+        raise ErreurSource(f"réponse inattendue du portail Iléo {etape['nom']} : {masquer(err)}")
     jours, index = {}, {}
     for lecture in lectures:
         jour = lecture.day.isoformat()
