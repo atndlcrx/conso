@@ -296,32 +296,41 @@ def _index_avec_essais(jeton: str, prm: str, debut: dt.date, fin: dt.date) -> di
 
 
 def releve_hphc(jeton: str, prm: str, nb_jours: int, totaux: dict[str, float]) -> dict:
-    """Index HP/HC par tranches de 30 jours. Ne fait jamais échouer le relevé de l'électricité."""
+    """Index HP/HC par tranches de 30 jours, du plus récent au plus ancien.
+
+    Ne fait jamais échouer le relevé de l'électricité. Si Enedis refuse durablement une période ancienne
+    (historique indisponible), on garde les périodes plus récentes déjà reçues.
+    """
     aujourd_hui = dt.date.today()
     debut, calendriers = aujourd_hui - dt.timedelta(days=nb_jours + 1), {}
-    fin = aujourd_hui + dt.timedelta(days=1)  # l'index du jour donne la consommation de la veille
-    morceau = debut
-    while morceau < fin:
-        suivant = min(morceau + dt.timedelta(days=30), fin)
+    demain = aujourd_hui + dt.timedelta(days=1)  # l'index du jour donne la consommation de la veille
+    tranches, borne = [], demain
+    while borne > debut:
+        tranches.append((max(borne - dt.timedelta(days=30), debut), borne))
+        borne = tranches[-1][0]
+    limite = None
+    for rang, (morceau, suivant) in enumerate(tranches):
         try:
             if suivant > aujourd_hui:
                 # Date de fin dans le futur : Enedis peut la refuser ; on se rabat alors sur aujourd'hui.
                 try:
                     reponse = _appel_conso_api(jeton, prm, morceau, suivant, "index_consommation")
                 except ErreurSource:
-                    fin = suivant = aujourd_hui
-                    if morceau >= fin:
-                        break
+                    suivant = aujourd_hui
+                    if morceau >= suivant:
+                        continue
                     reponse = _index_avec_essais(jeton, prm, morceau, suivant)
             else:
                 reponse = _index_avec_essais(jeton, prm, morceau, suivant)
         except ErreurSource as err:
-            raise ErreurSource(f"index du {morceau:%d/%m/%Y} au {suivant:%d/%m/%Y} : {err}")
+            if rang == 0:
+                raise ErreurSource(f"index du {morceau:%d/%m/%Y} au {suivant:%d/%m/%Y} : {err}")
+            limite = suivant  # période plus ancienne indisponible : on garde ce qui est déjà reçu
+            break
         for ident, cal in lire_index(reponse).items():
             cible = calendriers.setdefault(ident, {"libelle": cal["libelle"], "classes": {}})
             for id_classe, serie in cal["classes"].items():
                 cible["classes"].setdefault(id_classe, {}).update(serie)
-        morceau = suivant
         time.sleep(0.5)
     choix = _choisir_calendrier(calendriers)
     if choix is None:
@@ -333,8 +342,9 @@ def releve_hphc(jeton: str, prm: str, nb_jours: int, totaux: dict[str, float]) -
     if ecart > 3:
         raise ErreurSource(f"HP + HC s'écarte de {ecart:.1f} % du total du jour : données écartées")
     classes = ", ".join(sorted(cal["classes"]))
+    avant = f" ; Enedis n'a pas fourni les index d'avant le {limite:%d/%m/%Y}" if limite else ""
     print(f"Électricité HP/HC : {len(hp)} jours, calendrier {nature} ({classes}), "
-          f"écart moyen avec le total du jour {ecart:.1f} %.")
+          f"écart moyen avec le total du jour {ecart:.1f} %{avant}.")
     return {"hp": hp, "hc": hc}
 
 
